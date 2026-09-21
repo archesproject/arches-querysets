@@ -506,7 +506,7 @@ class TileTreeOperation:
         datatype_instance.clean(tile, node_id_str)
 
         if errors := datatype_instance.validate(
-            transformed, node=node, request=self.request
+            transformed, node=node, request=self.request, tile=tile
         ):
             self.errors_by_node_alias[node.alias].extend(errors)
 
