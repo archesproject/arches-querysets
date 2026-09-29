@@ -102,17 +102,22 @@ class ResolveProvisionalDataTests(GraphTestCase):
     def test_returns_own_provisional_value(self):
         expected = {"node-pk": "my-value"}
         tile = self._tile({"99": {"value": expected, "status": "review"}})
-        result = _resolve_provisional_data(tile, self._user(99))
+        with patch(
+            "arches_querysets.querysets.user_is_resource_reviewer", return_value=False
+        ):
+            result = _resolve_provisional_data(tile, self._user(99))
         self.assertEqual(result, expected)
 
-    def test_own_edit_returned_without_checking_reviewer_status(self):
-        """user_id match short-circuits before the reviewer permission check."""
+    def test_reviewer_status_checked_before_own_edit(self):
+        """user_is_resource_reviewer is checked before the user_id lookup,
+        so a reviewer never sees provisional data even if they authored an edit."""
         tile = self._tile({"5": {"value": {"n": "v"}, "status": "review"}})
         with patch(
-            "arches_querysets.querysets.user_is_resource_reviewer"
+            "arches_querysets.querysets.user_is_resource_reviewer", return_value=True
         ) as mock_reviewer:
-            _resolve_provisional_data(tile, self._user(5))
-        mock_reviewer.assert_not_called()
+            result = _resolve_provisional_data(tile, self._user(5))
+        mock_reviewer.assert_called_once()
+        self.assertIsNone(result)
 
     # ------------------------------------------------------------------
     # Non-reviewer without own edit
@@ -128,20 +133,24 @@ class ResolveProvisionalDataTests(GraphTestCase):
         self.assertIsNone(result)
 
     # ------------------------------------------------------------------
-    # Reviewer path
+    # Reviewer path — always sees authoritative data
     # ------------------------------------------------------------------
 
-    def test_reviewer_sees_another_editors_value(self):
-        expected = {"node-pk": "editors-value"}
+    def test_reviewer_sees_authoritative_data(self):
+        """Resource Reviewers always get authoritative data, never a provisional overlay."""
         tile = self._tile(
-            {"99": self._provisional_edit(expected, "2026-01-01T00:00:00.000000Z")}
+            {
+                "99": self._provisional_edit(
+                    {"node-pk": "editors-value"}, "2026-01-01T00:00:00.000000Z"
+                )
+            }
         )
         reviewer = self._user(1)  # pk not in provisionaledits
         with patch(
             "arches_querysets.querysets.user_is_resource_reviewer", return_value=True
         ):
             result = _resolve_provisional_data(tile, reviewer)
-        self.assertEqual(result, expected)
+        self.assertIsNone(result)
 
     def test_reviewer_with_no_provisional_edits_returns_none(self):
         tile = self._tile(provisionaledits=None)
@@ -164,24 +173,24 @@ class ResolveProvisionalDataTests(GraphTestCase):
         result = _resolve_provisional_data(tile, provisional_editor)
         self.assertEqual(result, expected)
 
-    def test_real_reviewer_sees_edit_from_another_user(self):
+    def test_real_reviewer_sees_authoritative_data(self):
+        """A real Resource Reviewer always gets authoritative data."""
         reviewer = User.objects.get(username="dev")
-        expected = {"node": "value"}
         tile = self._tile(
-            {"9999": self._provisional_edit(expected, "2026-01-01T00:00:00.000000Z")}
+            {
+                "9999": self._provisional_edit(
+                    {"node": "value"}, "2026-01-01T00:00:00.000000Z"
+                )
+            }
         )
         result = _resolve_provisional_data(tile, reviewer)
-        self.assertEqual(result, expected)
+        self.assertIsNone(result)
 
     def test_real_non_reviewer_cannot_see_others_edit(self):
         non_reviewer = User.objects.get(username="tester1")
         tile = self._tile({"9999": {"value": {"node": "v"}, "status": "review"}})
         result = _resolve_provisional_data(tile, non_reviewer)
         self.assertIsNone(result)
-
-    # ------------------------------------------------------------------
-    # Timestamp ordering — reviewer sees the oldest (first) edit
-    # ------------------------------------------------------------------
 
     def _provisional_edit(self, value, timestamp):
         return {
@@ -193,17 +202,15 @@ class ResolveProvisionalDataTests(GraphTestCase):
             "reviewtimestamp": None,
         }
 
-    def test_reviewer_sees_oldest_edit_with_multiple_editors(self):
-        """Reviewer should see the edit with the earliest timestamp."""
-        oldest_value = {"node": "oldest"}
-        newer_value = {"node": "newer"}
+    def test_reviewer_sees_authoritative_data_with_multiple_editors(self):
+        """Reviewer sees authoritative data regardless of how many provisional edits exist."""
         tile = self._tile(
             {
                 "10": self._provisional_edit(
-                    oldest_value, "2026-01-01T00:00:00.000000Z"
+                    {"node": "oldest"}, "2026-01-01T00:00:00.000000Z"
                 ),
                 "20": self._provisional_edit(
-                    newer_value, "2026-06-01T00:00:00.000000Z"
+                    {"node": "newer"}, "2026-06-01T00:00:00.000000Z"
                 ),
             }
         )
@@ -212,29 +219,7 @@ class ResolveProvisionalDataTests(GraphTestCase):
             "arches_querysets.querysets.user_is_resource_reviewer", return_value=True
         ):
             result = _resolve_provisional_data(tile, reviewer)
-        self.assertEqual(result, oldest_value)
-
-    def test_reviewer_sees_oldest_regardless_of_dict_insertion_order(self):
-        """Dict insertion order must not determine which edit a reviewer sees."""
-        older_value = {"node": "older"}
-        newest_value = {"node": "newest"}
-        # Newer entry inserted first — should still return the older one.
-        tile = self._tile(
-            {
-                "20": self._provisional_edit(
-                    newest_value, "2026-09-01T00:00:00.000000Z"
-                ),
-                "10": self._provisional_edit(
-                    older_value, "2026-01-01T00:00:00.000000Z"
-                ),
-            }
-        )
-        reviewer = self._user(1)
-        with patch(
-            "arches_querysets.querysets.user_is_resource_reviewer", return_value=True
-        ):
-            result = _resolve_provisional_data(tile, reviewer)
-        self.assertEqual(result, older_value)
+        self.assertIsNone(result)
 
 
 # ---------------------------------------------------------------------------
@@ -302,12 +287,12 @@ class TileTreeProvisionalEditsTests(GraphTestCase):
         self.assertEqual(tile.aliased_data.number_alias, self.PROVISIONAL_NUMBER)
 
     # ------------------------------------------------------------------
-    # Opt-in: Resource Reviewer
+    # Opt-in: Resource Reviewer — always sees authoritative data
     # ------------------------------------------------------------------
 
-    def test_reviewer_sees_provisional_value(self):
+    def test_reviewer_sees_authoritative_data(self):
         tile = self._fetch(provisional_edits_for_user=self.reviewer)
-        self.assertEqual(tile.aliased_data.number_alias, self.PROVISIONAL_NUMBER)
+        self.assertEqual(tile.aliased_data.number_alias, self.AUTHORITATIVE_NUMBER)
 
     # ------------------------------------------------------------------
     # Opt-in: unrelated non-reviewer
@@ -408,9 +393,9 @@ class ResourceTileTreeProvisionalEditsTests(GraphTestCase):
         )
         self.assertEqual(self._number_value(resource), self.PROVISIONAL_NUMBER)
 
-    def test_reviewer_sees_provisional_value(self):
+    def test_reviewer_sees_authoritative_data(self):
         resource = self._fetch_resource(provisional_edits_for_user=self.reviewer)
-        self.assertEqual(self._number_value(resource), self.PROVISIONAL_NUMBER)
+        self.assertEqual(self._number_value(resource), self.AUTHORITATIVE_NUMBER)
 
     def test_unrelated_user_sees_authoritative_data(self):
         resource = self._fetch_resource(provisional_edits_for_user=self.unrelated_user)
@@ -505,7 +490,7 @@ class ReprocessTilesProvisionalEditsTests(GraphTestCase):
         node_id = str(self.number_node_1.pk)
         self.assertEqual(tiles[0].data[node_id], self.AUTHORITATIVE_NUMBER)
 
-    def test_reviewer_sees_provisional_value(self):
+    def test_reviewer_sees_authoritative_data(self):
         reviewer = User.objects.get(username="dev")
         tiles = self._fetch_tiles()
         reprocess_tiles_aliased_data(
@@ -514,7 +499,7 @@ class ReprocessTilesProvisionalEditsTests(GraphTestCase):
             grouping_node_lookup={},
             provisional_edits_for_user=reviewer,
         )
-        self.assertEqual(tiles[0].aliased_data.number_alias, self.PROVISIONAL_NUMBER)
+        self.assertEqual(tiles[0].aliased_data.number_alias, self.AUTHORITATIVE_NUMBER)
 
     def test_unrelated_user_sees_authoritative_data(self):
         unrelated_user = User.objects.get(username="tester1")

@@ -33,10 +33,14 @@ def _resolve_provisional_data(tile, provisional_edits_for_user):
     ``tile.data`` is used unchanged.
 
     Entitlement rules:
-      - The user who authored the edit always sees their own pending values.
-      - Resource Reviewers can see the first pending edit from any editor.
+      - Resource Reviewers always see authoritative data (no provisional overlay).
+      - The user who authored the edit sees their own pending values.
+      - All other users see authoritative data.
     """
     if provisional_edits_for_user is None or not tile.provisionaledits:
+        return None
+
+    if user_is_resource_reviewer(provisional_edits_for_user):
         return None
 
     user_id_str = str(provisional_edits_for_user.pk)
@@ -44,12 +48,6 @@ def _resolve_provisional_data(tile, provisional_edits_for_user):
 
     if user_id_str in provisional:
         return provisional[user_id_str]["value"]
-
-    if user_is_resource_reviewer(provisional_edits_for_user):
-        first_editor_id = min(
-            provisional, key=lambda uid: provisional[uid]["timestamp"]
-        )
-        return provisional[first_editor_id]["value"]
 
     return None
 
