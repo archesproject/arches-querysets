@@ -241,6 +241,8 @@ As the API stabilizes, elements may be proposed for inclusion in archesproject/a
 
 The first version supports both Arches 7.6 and 8.0.
 
+As of Arches 8.2, arches-querysets is bundled into Arches core. This package supports Arches 7.6 through 8.1 only; do not install it alongside Arches 8.2+.
+
 ### Contributing
 
 Contributions and bug reports are welcome!
